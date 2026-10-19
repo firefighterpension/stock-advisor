@@ -370,6 +370,36 @@ def smart_answer(q: str) -> str | None:
             lines.append(f"- Skipped: **{t}** at {w:.0%} of the portfolio (concentration cap)")
         return "\n".join(lines)
 
+    if any(w in ql for w in ("cost basis", "cost per share", "costs per share", "average cost",
+                             "my cost", "what did i pay", "what i paid", "dollar cost")):
+        try:
+            saved_costs = {str(k).upper(): float(v)
+                           for k, v in dict(st.secrets.get("costs", {})).items()}
+        except Exception:
+            saved_costs = {}
+        try:
+            saved = {str(k).upper(): float(v)
+                     for k, v in dict(st.secrets.get("holdings", {})).items()}
+        except Exception:
+            saved = {}
+        known = [t for t in saved if t in saved_costs]
+        unknown = [t for t in saved if t not in saved_costs]
+        lines = ["**Cost per share — your average cost from dollar-cost averaging**", ""]
+        if known:
+            lines.append("Already in the app, figured exactly from your Schwab purchase history:")
+            lines += [f"- **{t}** — ${saved_costs[t]:,.2f} per share" for t in known]
+            lines.append("")
+        if unknown:
+            lines.append("Still missing for **" + ", ".join(unknown) + "**. Those purchases predate the "
+                         "24 months of Schwab history on file, so the exact figure lives in Schwab's "
+                         "Gain/Loss tab — one screenshot of that tab and Bumble can load them all.")
+            lines.append("")
+        lines.append("Dollar-cost averaging doesn't change anything here: Schwab tracks every weekly "
+                     "buy as its own lot, and the app uses your average cost (total dollars in ÷ shares). "
+                     "Cost basis only drives the gain/loss display — ratings, the next-buy plan, and the "
+                     "daily monitor all run on live prices.")
+        return "\n".join(lines)
+
     t = _detect_ticker(ql)
     outlook_words = ("expected", "forecast", "outlook", "will it", "rise", "fall", "drop",
                      "recover", "bounce", "back up", "go up", "go down", "should i buy",
@@ -862,13 +892,15 @@ with tab_q:
             if ans:
                 st.markdown(ans)
             elif not (ck or gk):
-                ans = ("That question is open-ended, and the free-form advisor needs a Gemini key "
-                       "(Settings, top right — free at aistudio.google.com). But I can answer these "
-                       "right now from live data, no key needed:\n"
+                ans = ("That one's outside what I can answer from live data here. In this app I cover "
+                       "the numbers — tap a button above, or ask things like:\n"
                        "- \"Will NVDA go back up?\"\n"
                        "- \"What could NVDA be in a year?\"\n"
                        "- \"Where should my next buy go?\"\n"
-                       "- \"How is my portfolio doing?\"")
+                       "- \"How is my portfolio doing?\"\n"
+                       "- \"What's my cost per share?\"\n\n"
+                       "For advice-shaped questions — strategy, whether to sell, what to change — ask "
+                       "Bumble in your chat, where the full picture lives.")
                 st.info(ans)
             else:
                 with st.spinner("Thinking…"):
