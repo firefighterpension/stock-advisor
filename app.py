@@ -663,7 +663,7 @@ with tab_a:
 
 # -------------------------------- portfolio ------------------------------
 with tab_p:
-    st.markdown("<p class='muted'>Enter what you own. Cost basis is the price you paid per share.</p>", unsafe_allow_html=True)
+    st.markdown("<p class='muted'>Enter what you own. Cost per share is your average price paid — if you only know the total you put in, use the helper under the table.</p>", unsafe_allow_html=True)
     if "port_default" not in st.session_state:
         try:
             saved = dict(st.secrets.get("holdings", {}))
@@ -687,6 +687,36 @@ with tab_p:
     df = st.data_editor(
         st.session_state.port_default,
         num_rows="dynamic", width="stretch", hide_index=True, key="port_editor")
+    with st.expander("Don't know the cost per share? Enter the total you put in"):
+        st.markdown(
+            "<p class='muted'>Dollar-cost averaging means lots of small buys at different prices — you don't "
+            "need any of them. If you know the total dollars you put into a holding, enter it here and the "
+            "app works out your average cost per share (total ÷ shares).</p>", unsafe_allow_html=True)
+        tickers_now = [str(t).strip().upper()
+                       for t in st.session_state.port_default["Ticker"].dropna() if str(t).strip()]
+        if tickers_now:
+            hc1, hc2 = st.columns(2)
+            h_tick = hc1.selectbox("Holding", tickers_now, key="cost_help_ticker")
+            h_total = hc2.number_input("Total amount I put in ($)", min_value=0.0, step=100.0,
+                                       key="cost_help_total")
+            if st.button("Set cost from total", key="cost_help_apply"):
+                rows = st.session_state.port_default
+                match = rows[rows["Ticker"].astype(str).str.upper() == h_tick]
+                sh = float(match.iloc[0]["Shares"]) if len(match) else 0.0
+                if h_total > 0 and sh > 0:
+                    st.session_state.setdefault("cost_overrides", {})[h_tick] = h_total / sh
+                    st.session_state.port = None
+                    st.session_state.port_tried = False
+                    st.success(f"{h_tick}: {money(h_total)} ÷ {sh:,.4f} shares = "
+                               f"${h_total / sh:,.2f} average cost per share — applied. "
+                               "Tell Bumble in chat to make it permanent.")
+                    st.rerun()
+                else:
+                    st.warning("Enter the total amount you put in first.")
+        _ovr = st.session_state.get("cost_overrides") or {}
+        if _ovr:
+            st.markdown("Costs set from totals this visit: " + " · ".join(
+                f"**{t}** ${c:,.2f}/sh" for t, c in _ovr.items()))
     def build_portfolio(frame, quiet=False):
         res_map, positions = {}, []
         for _, row in frame.dropna(subset=["Ticker", "Shares"]).iterrows():
@@ -700,8 +730,9 @@ with tab_p:
                     with st.spinner(f"Analyzing {t}..."):
                         res_map[t] = run_analysis(t, st.session_state.days)
                 cost = row["Cost per share"]
-                positions.append(engine.position_view(res_map[t], float(row["Shares"]),
-                                                      float(cost) if pd.notna(cost) else 0.0))
+                ovr = (st.session_state.get("cost_overrides") or {}).get(t)
+                use_cost = float(ovr) if ovr else (float(cost) if pd.notna(cost) else 0.0)
+                positions.append(engine.position_view(res_map[t], float(row["Shares"]), use_cost))
             except Exception as e:
                 st.error(f"Couldn't analyze {t}: {e} Check the ticker symbol and try again.")
         if positions:
