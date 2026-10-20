@@ -401,6 +401,80 @@ def smart_answer(q: str) -> str | None:
         return "\n".join(lines)
 
     t = _detect_ticker(ql)
+
+    sell_words = ("sell", "trim", "exit", "dump", "get rid")
+    act_words = sell_words + ("buy more", "buy", "add", "average down", "keep",
+                              "should i hold", "hold or sell", "hold on")
+    if t and any(w in ql for w in act_words):
+        res = run_analysis(t, st.session_state.days)
+        if res.get("error"):
+            return None
+        rec, comp = res["recommendation"], res["composite"]
+        price = res["price"]
+        port = ensure_port()
+        weight, pvalue = None, None
+        if port:
+            for p in port[0]:
+                if p["ticker"] == t:
+                    weight, pvalue = p["weight"], p["value"]
+        over = weight is not None and weight >= 0.40
+        selling = any(w in ql for w in sell_words)
+        if rec in ("SELL", "STRONG SELL"):
+            stance = "TRIM or EXIT — the engine's case for this one is broken"
+        elif over:
+            stance = "HOLD, don't add — the risk is the position size, not the stock"
+        elif rec in ("BUY", "STRONG BUY"):
+            stance = "HOLD or ADD gradually — the data backs owning it"
+        else:
+            stance = "HOLD — no action; the score is neither a buy nor a sell signal"
+        lines = [f"**{t} — direction: {stance}**", ""]
+        lines.append(f"- **Rating:** {rec.title()} (score {comp:+.0f}, {res['confidence']} confidence) at {money(price)}.")
+        fac = res.get("factors") or {}
+        for group in ("trend", "momentum", "valuation", "quality"):
+            notes = (fac.get(group) or {}).get("notes") or []
+            if notes:
+                lines.append(f"- **{group.title()}:** " + "; ".join(notes))
+        if weight is not None:
+            lines.append(f"- **Your weight:** {weight:.0%} of the brokerage ({money(pvalue)})"
+                         + (" — over the 40% concentration line." if over else "."))
+        try:
+            costs = {str(k).upper(): float(v) for k, v in dict(st.secrets.get("costs", {})).items()}
+        except Exception:
+            costs = {}
+        if t in costs:
+            lines.append(f"- **Vs your cost:** {price / costs[t] - 1:+.1%} against your ${costs[t]:,.2f} average.")
+        proj = res.get("projection") or {}
+        if proj:
+            lines.append(f"- **Base case:** {money(proj['base'])} over the next {proj.get('days', 30)} trading days "
+                         f"(range {money(proj['bear'])}–{money(proj['bull'])}).")
+        if port:
+            rows, skipped = compute_allocation(port[0], port[2], 3000.0)
+            mine = [r for r in rows if r["ticker"] == t]
+            if mine:
+                lines.append(f"- **Next-buy plan:** {t} gets {money(mine[0]['dollars'])} of a $3,000 buy.")
+            elif any(s[0] == t for s in skipped):
+                lines.append("- **Next-buy plan:** skipped — concentration cap.")
+        lines.append("")
+        if rec in ("SELL", "STRONG SELL"):
+            lines.append("**Bottom line:** the data says reduce. How much and when is a judgment call — "
+                         "this is a rules-based read, not a licensed advisor.")
+        elif over:
+            lines.append("**Bottom line:** selling here is a concentration decision, not a ratings decision. "
+                         "If the size bothers you, trimming 10–15% of the position brings the weight down "
+                         "without exiting a stock the data still likes.")
+        elif selling and rec in ("BUY", "STRONG BUY"):
+            lines.append("**Bottom line:** the data does not back selling this one right now.")
+        elif rec in ("BUY", "STRONG BUY"):
+            lines.append("**Bottom line:** keep feeding it through the normal DCA split — no lump move needed.")
+        else:
+            lines.append("**Bottom line:** leave it alone. New money ranks it below your BUY-rated holdings.")
+        return "\n".join(lines)
+
+    if any(w in ql for w in ("what should i do", "what do i do", "what next", "what's next",
+                             "advice", "direction", "recommend", "guidance", "suggestions",
+                             "help me decide", "what would you do", "should i sell", "should i buy")):
+        return direction_answer()
+
     outlook_words = ("expected", "forecast", "outlook", "will it", "rise", "fall", "drop",
                      "recover", "bounce", "back up", "go up", "go down", "should i buy",
                      "should i sell", "buy more", "sell my", "hold or", "think",
@@ -463,6 +537,55 @@ def smart_answer(q: str) -> str | None:
         return "\n".join(lines)
 
     return None
+
+
+def direction_answer() -> str | None:
+    """Numbered direction from live portfolio data — the advice layer."""
+    if st.session_state.port:
+        port = st.session_state.port
+    else:
+        built = build_portfolio(st.session_state.port_default, quiet=True)
+        if built:
+            st.session_state.port = built
+        port = built
+    if not port:
+        return None
+    positions, summ, res_map = port
+
+    def comp_of(tk):
+        return (res_map.get(tk) or {}).get("composite", 0)
+
+    lines = ["**Direction — what the data says to do next**", ""]
+    n = 0
+    rows, skipped = compute_allocation(positions, res_map, 3000.0)
+    n += 1
+    if rows:
+        split = " · ".join(f"{r['ticker']} {money(r['dollars'])}" for r in rows)
+        lines.append(f"{n}. **Next $3,000 buy:** {split}.")
+    else:
+        lines.append(f"{n}. **Next buy:** nothing qualifies right now — hold the cash.")
+    top = max(positions, key=lambda p: p["weight"])
+    if top["weight"] >= 0.40:
+        n += 1
+        r = res_map.get(top["ticker"], {})
+        lines.append(f"{n}. **Biggest risk:** {top['ticker']} is {top['weight']:.0%} of the brokerage. Its rating is "
+                     f"still {str(r.get('recommendation', '?')).title()} ({comp_of(top['ticker']):+.0f}), so trimming "
+                     "would be a risk decision, not a ratings call — the buy plan already skips it.")
+    weakest = min(positions, key=lambda p: comp_of(p["ticker"]))
+    n += 1
+    lines.append(f"{n}. **Weakest link:** {weakest['ticker']} — "
+                 f"{str((res_map.get(weakest['ticker']) or {}).get('recommendation', '?')).title()} "
+                 f"({comp_of(weakest['ticker']):+.0f}). If you wanted to raise cash or simplify, start here.")
+    strongest = max(positions, key=lambda p: comp_of(p["ticker"]))
+    n += 1
+    lines.append(f"{n}. **Strongest:** {strongest['ticker']} ({comp_of(strongest['ticker']):+.0f}) — new money favors it.")
+    ret = get_retirement()
+    if ret and float(ret.get("total", 0)) > 0:
+        n += 1
+        lines.append(f"{n}. **457(b):** {money(float(ret['total']))} on snapshot — the $1,700/month keeps going "
+                     "regardless; no change flagged.")
+    lines += ["", "_The engine's read of live prices and scores — they move daily._"]
+    return "\n".join(lines)
 
 
 def advisor_context() -> str:
@@ -892,7 +1015,8 @@ with tab_q:
         "Answers follow your advisor rules: structural thinking, exact numbers, risk-officer honesty.</p>",
         unsafe_allow_html=True)
     st.markdown("<p class='hold-label'>Tap for an instant answer</p>", unsafe_allow_html=True)
-    for i, ex in enumerate(["Will NVDA go back up?", "What could NVDA be in a year?",
+    for i, ex in enumerate(["What should I do next?", "Should I sell NVDA?",
+                            "Will NVDA go back up?", "What could NVDA be in a year?",
                             "Where should my next buy go?", "How is my portfolio doing?"]):
         if st.button(ex, key=f"ask_ex_{i}", width="stretch"):
             with st.spinner("Checking the latest data…"):
@@ -923,16 +1047,16 @@ with tab_q:
             if ans:
                 st.markdown(ans)
             elif not (ck or gk):
-                ans = ("That one's outside what I can answer from live data here. In this app I cover "
-                       "the numbers — tap a button above, or ask things like:\n"
-                       "- \"Will NVDA go back up?\"\n"
-                       "- \"What could NVDA be in a year?\"\n"
-                       "- \"Where should my next buy go?\"\n"
-                       "- \"How is my portfolio doing?\"\n"
-                       "- \"What's my cost per share?\"\n\n"
-                       "For advice-shaped questions — strategy, whether to sell, what to change — ask "
-                       "Bumble in your chat, where the full picture lives.")
-                st.info(ans)
+                try:
+                    ans = direction_answer()
+                except Exception:
+                    ans = None
+                if ans:
+                    st.markdown(ans)
+                else:
+                    ans = ("I couldn't pull your portfolio data just now. I answer best on your holdings — "
+                           "tap a button above, or ask about a stock by name, like \"Should I sell NVDA?\"")
+                    st.info(ans)
             else:
                 with st.spinner("Thinking…"):
                     try:
