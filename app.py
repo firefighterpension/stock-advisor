@@ -624,6 +624,81 @@ def advisor_context() -> str:
     return "\n".join(lines)
 
 
+def consensus_view(res: dict):
+    with st.spinner("Loading analyst consensus…"):
+        try:
+            cons = engine.analyst_consensus(res["ticker"])
+        except Exception:
+            cons = None
+    if not cons:
+        return
+    price = cons["price"] or res["price"]
+    mean = cons["mean"]
+    up = mean / price - 1
+    lo, hi = cons["low"], cons["high"]
+    st.markdown("#### Analyst consensus — Wall Street's targets")
+    st.markdown(
+        "<div class='stats'>"
+        f"<div class='stat'><div class='v'>{money(mean)} <span style='font-size:.9rem;color:{SLATE}'>{up:+.0%}</span></div><div class='l'>Average target vs price now</div></div>"
+        + (f"<div class='stat'><div class='v'>{money(lo)} – {money(hi)}</div><div class='l'>Lowest to highest target</div></div>" if lo and hi else "")
+        + (f"<div class='stat'><div class='v'>{cons['count']}</div><div class='l'>Analysts with targets</div></div>" if cons["count"] else "")
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+    if cons["rec_key"]:
+        st.markdown(f"<p class='muted'>Consensus rating: <b>{cons['rec_key']}</b>.</p>", unsafe_allow_html=True)
+    sp = cons["split"]
+    if sp:
+        total = sum(sp.values())
+        if total:
+            st.markdown(
+                f"<p class='muted'>Latest ratings: {sp.get('strongBuy', 0) + sp.get('buy', 0)} buy · "
+                f"{sp.get('hold', 0)} hold · {sp.get('sell', 0) + sp.get('strongSell', 0)} sell "
+                f"(of {total}).</p>",
+                unsafe_allow_html=True)
+        prev = cons["split_prev"]
+        if prev and sum(prev.values()):
+            now_buy = (sp.get("strongBuy", 0) + sp.get("buy", 0)) / total
+            then_buy = (prev.get("strongBuy", 0) + prev.get("buy", 0)) / sum(prev.values())
+            if abs(now_buy - then_buy) >= 0.05:
+                direction = "cooled" if now_buy < then_buy else "warmed"
+                st.markdown(
+                    f"<p class='muted'>Sentiment has {direction} over the last two months: buys were "
+                    f"{then_buy:.0%} of ratings then, {now_buy:.0%} now.</p>",
+                    unsafe_allow_html=True)
+    if lo and hi and price:
+        spread = (hi - lo) / price
+        if spread >= 0.5:
+            st.markdown(
+                f"<p class='muted'>Targets span {money(lo)} to {money(hi)} — a wide spread means analysts "
+                "sharply disagree, and the average blends targets set at different times, some before "
+                "recent news. Treat the average as the center of opinion, not a forecast.</p>",
+                unsafe_allow_html=True)
+    try:
+        saved = dict(st.secrets.get("holdings", {}))
+    except Exception:
+        saved = {}
+    shares = saved.get(res["ticker"])
+    if shares and lo and hi:
+        sh = float(shares)
+        st.markdown(
+            f"<p class='muted'>Your {sh:,.4f} shares at those targets: "
+            f"low {money(sh * lo)} · average {money(sh * mean)} · high {money(sh * hi)}.</p>",
+            unsafe_allow_html=True)
+    with st.expander("How to read analyst targets"):
+        st.markdown(
+            "- A price target is one analyst's 12-month opinion, not a promise. Historically, targets "
+            "are reached within a year only about half the time.\n"
+            "- The average lags the news: an old target stays in the average until that analyst revises "
+            "it, so right after big news the newest individual targets matter more than the average.\n"
+            "- The low-to-high spread is the disagreement meter. A narrow spread means Wall Street "
+            "roughly agrees; a wide one means it's arguing.\n"
+            "- This panel is Wall Street's view. The score at the top of this page is this app's own "
+            "rules-based screen, built from price and fundamentals. When the two disagree, that "
+            "disagreement is itself information."
+        )
+
+
 def asset_view(res: dict, position: dict | None = None, ctx: str = "r"):
     p, rk = res["projection"], res["risk"]
     verdict, reason = headline(res)
@@ -666,6 +741,8 @@ def asset_view(res: dict, position: dict | None = None, ctx: str = "r"):
             f"<p class='muted'>{yp['prob_up']:.0%} of one-year simulations ended higher. A statistical "
             "range from the stock's own history — wider for jumpier stocks. Not a promise.</p>",
             unsafe_allow_html=True)
+
+    consensus_view(res)
 
     if position:
         pl = position["unrealized_pl"]
