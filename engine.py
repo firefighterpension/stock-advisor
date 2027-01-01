@@ -67,6 +67,49 @@ def get_info(ticker: str) -> dict:
         return {}
 
 
+def analyst_consensus(ticker: str) -> dict | None:
+    """Published Wall Street consensus for a ticker, via Yahoo Finance.
+
+    Returns None when the asset has no analyst coverage (mutual funds and
+    most ETFs have none). Targets are 12-month opinions as published; the
+    feed does not date each target, so older targets can linger in the
+    average until the analyst revises.
+    """
+    import yfinance as yf
+
+    try:
+        t = yf.Ticker(ticker)
+        info = t.info or {}
+    except Exception:
+        return None
+    mean = _num(info.get("targetMeanPrice"))
+    if mean is None:
+        return None
+    out = {
+        "mean": mean,
+        "median": _num(info.get("targetMedianPrice")),
+        "high": _num(info.get("targetHighPrice")),
+        "low": _num(info.get("targetLowPrice")),
+        "count": info.get("numberOfAnalystOpinions"),
+        "rec_key": str(info.get("recommendationKey") or "").replace("_", " ").title(),
+        "price": _num(info.get("currentPrice")) or _num(info.get("regularMarketPrice")),
+        "split": None,
+        "split_prev": None,
+    }
+    try:
+        recs = t.recommendations
+        if recs is not None and len(recs):
+            def _row(i):
+                r = recs.iloc[i]
+                return {k: int(r[k]) for k in ("strongBuy", "buy", "hold", "sell", "strongSell") if k in r}
+            out["split"] = _row(0)
+            if len(recs) > 2:
+                out["split_prev"] = _row(2)
+    except Exception:
+        pass
+    return out
+
+
 def asset_type(info: dict) -> str:
     qt = str(info.get("quoteType", "")).upper()
     return {"EQUITY": "Stock", "ETF": "ETF", "MUTUALFUND": "Mutual Fund"}.get(qt, "Other")
